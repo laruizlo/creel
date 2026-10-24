@@ -71,6 +71,6 @@ if [ -w "$dest" ]; then
 else
     sudo install -m755 creel "$dest/creel"
 fi
-echo ">> installed $dest/creel"
+echo ">> installed $dest/creel ($("$dest/creel" --version 2>/dev/null || echo 'version unknown'))"
 echo ">> stateful containers created by an older creel keep its run settings;"
-echo ">> run 'creel --fresh' in a project to recreate them."
+echo ">> run 'creel --fresh' in a project to recreate them (see CHANGELOG.md)."

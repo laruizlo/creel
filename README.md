@@ -41,7 +41,7 @@ The installer offers your existing install location and the writable directories
 install -m755 creel ~/.local/bin/creel   # or anywhere on PATH
 ```
 
-The script has a `#!/usr/bin/env python3` shebang and no extension, so it behaves as a normal `creel` command. When upgrading, remember that existing stateful containers keep the old run settings until `creel --fresh`.
+The script has a `#!/usr/bin/env python3` shebang and no extension, so it behaves as a normal `creel` command. `creel --version` prints the installed version, so you can tell an installed copy from the checkout. When upgrading, check [`CHANGELOG.md`](CHANGELOG.md) for whether the release needs `--regen`, a rebuild, or `--fresh`; existing stateful containers keep the old run settings until `creel --fresh`.
 
 ---
 
@@ -109,6 +109,7 @@ Like the session mode, the command is saved in `.creel/selection.json` and recal
 | `--regen` | Overwrite `.creel/Dockerfile` even if it was hand-edited |
 | `--no-git` | Do not bind-mount `~/.gitconfig` (read-only) into the box |
 | `--print-dockerfile` | Print the resolved Dockerfile to stdout and exit |
+| `--version` | Print the installed version and exit |
 | `-h`, `--help` | Grouped help listing every toolchain |
 
 ### Forwarding arguments to Claude Code
@@ -413,7 +414,22 @@ Most toolchains float with the distro or their own version manager, but a few ar
 
 ### Regenerating after updating the script
 
-When you pull a newer `creel`, the next run refreshes each project's `.creel/Dockerfile` automatically **if you have not hand-edited it**. If you have (or if a project predates the checksum sidecar and cannot be proven unedited), run `creel --regen` once in that project to adopt the new template.
+When you pull a newer `creel`, the next run refreshes each project's `.creel/Dockerfile` automatically **if you have not hand-edited it**. If you have (or if a project predates the checksum sidecar and cannot be proven unedited), run `creel --regen` once in that project to adopt the new template. The header comment of a generated Dockerfile names the `creel` version that wrote it.
+
+### Versioning and releases
+
+`creel` follows [semantic versioning](https://semver.org). The version lives in one place, the `__version__` constant at the top of the script, and is printed by `creel --version`; each release is tagged `v<version>` in git and summarized in [`CHANGELOG.md`](CHANGELOG.md), which states whether upgrading needs `--regen`, a rebuild, or `--fresh`. The bump rules, in creel's terms:
+
+- **Major:** anything that breaks an existing project or install: renamed or removed flags, a change to the `selection.json` schema, the `.creel/` layout, or the volume names.
+- **Minor:** a new toolchain or flag, new firewall allowlist entries, a base-image bump, or any change that only requires `--fresh` or a rebuild.
+- **Patch:** fixes with no new surface.
+
+To cut a release: bump `__version__`, move the `Unreleased` changelog section under the new version, commit as `chore: release vX.Y.Z`, then tag and push:
+
+```sh
+git tag -a vX.Y.Z -m "creel X.Y.Z"
+git push origin main --tags
+```
 
 ### Files written into each project
 

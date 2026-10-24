@@ -1,0 +1,45 @@
+# Changelog
+
+All notable changes to `creel` are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[semantic versioning](https://semver.org). Each release notes what an upgrade
+requires: nothing, `--regen` (hand-edited Dockerfiles), a rebuild (image
+layers changed), or `--fresh` (stateful containers must be recreated).
+
+## [Unreleased]
+
+## [1.0.0] - 2026-10-24
+
+First tagged release. Summarizes what exists today rather than the commit
+history that led here.
+
+### Added
+
+- Single-file, stdlib-only launcher that renders a per-project Dockerfile from
+  the `TOOLCHAINS` table, builds a local image, and runs Claude Code inside it.
+- Toolchain flags for languages (Rust, GCC, C, C++, Python, TypeScript, Go,
+  Java, C#, Q#), CUDA, TeX Live (minimal and complete), and math/proof tools
+  (Sage minimal and complete, Lean, Isabelle, Tamarin), each with an
+  `apt`/`npm`/`RUN` definition and a smoke test (`--test`).
+- Checksum-guarded `.creel/Dockerfile` with `--regen` to overwrite hand edits.
+- Default-deny egress firewall with an ipset allowlist, on by default,
+  `--no-firewall` to opt out, `CREEL_FIREWALL_ALLOW` for extra domains.
+- Stateful sessions by default (persistent per-project container, one
+  `docker exec` per session) with `--stateless`, `--fresh`, and `--stop`.
+- `--provision` to bake extra user-level installs into the image as the last
+  layer.
+- `--concise` to load the concise-output skill for a session.
+- `--mic` to forward the host PulseAudio/PipeWire socket for `/voice`
+  dictation; SoX is part of the base image so the flag is a run-time toggle.
+- `--version` flag; the generated Dockerfile header names the writing version.
+- Interactive `install.sh` that offers writable `$PATH` directories and prints
+  the installed version.
+
+### Upgrade notes
+
+- Stateful containers created before this release keep their original run
+  settings and image. Run `creel --fresh` in each project to pick up the
+  firewall, mic, and SoX changes.
+
+[Unreleased]: https://github.com/laruizlo/creel/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/laruizlo/creel/releases/tag/v1.0.0
