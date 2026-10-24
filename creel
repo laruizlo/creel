@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import fnmatch
 import hashlib
 import json
 import os
@@ -373,6 +374,7 @@ class Toolchain:
     test: str = ""                  # smoke-test shell command (exit 0 == ok)
     size: str = ""                  # help annotation, e.g. "~1.2 GB"
     note: str = ""                  # caveat surfaced in help / at build time
+    detect: tuple = ()              # file-name globs that make --auto propose it
 
 
 # ------------------------------------------------------------- the table
@@ -381,13 +383,16 @@ class Toolchain:
 TOOLCHAINS = [
     Toolchain("rust", LANG, "rustup + cargo (stable, minimal)",
               user_run=RUST_RUN, path=("/home/dev/.cargo/bin",),
-              test="rustc --version && cargo --version"),
+              test="rustc --version && cargo --version",
+              detect=("Cargo.toml", "*.rs")),
     Toolchain("gcc", LANG, "GNU C (gcc, make, gdb)",
               apt=("gcc", "make", "gdb"),
-              test="printf 'int main(){return 0;}' > /tmp/t.c && gcc /tmp/t.c -o /tmp/t && /tmp/t && echo OK"),
+              test="printf 'int main(){return 0;}' > /tmp/t.c && gcc /tmp/t.c -o /tmp/t && /tmp/t && echo OK",
+              detect=("*.c",)),
     Toolchain("cpp", LANG, "C++ (g++, cmake, make, gdb)",
               apt=("g++", "cmake", "make", "gdb"),
-              test="printf 'int main(){return 0;}' > /tmp/t.cpp && g++ /tmp/t.cpp -o /tmp/tpp && /tmp/tpp && echo OK"),
+              test="printf 'int main(){return 0;}' > /tmp/t.cpp && g++ /tmp/t.cpp -o /tmp/tpp && /tmp/tpp && echo OK",
+              detect=("*.cpp", "*.cc", "*.cxx", "*.hpp", "*.hh")),
     Toolchain("c", LANG, "fuller C (gcc, clang, make, cmake, gdb, valgrind)",
               apt=("gcc", "clang", "make", "cmake", "gdb", "valgrind", "libc6-dbg"),
               test="printf 'int main(){return 0;}' > /tmp/t.c && clang /tmp/t.c -o /tmp/tc && /tmp/tc && echo OK"),
@@ -397,34 +402,42 @@ TOOLCHAINS = [
               note="analysis tool only, brings no compiler"),
     Toolchain("python", LANG, "python3, pip, venv, pipx",
               apt=("python3", "python3-pip", "python3-venv", "pipx"),
-              test="python3 --version && python3 -c 'print(1+1)'"),
+              test="python3 --version && python3 -c 'print(1+1)'",
+              detect=("pyproject.toml", "requirements.txt", "setup.py", "Pipfile", "*.py")),
     Toolchain("ts", LANG, "TypeScript (typescript, ts-node, tsx) on the Node base",
               npm=("typescript", "ts-node", "tsx"),
-              test="tsc --version && echo 'console.log(1+1)' > /tmp/t.ts && tsx /tmp/t.ts"),
+              test="tsc --version && echo 'console.log(1+1)' > /tmp/t.ts && tsx /tmp/t.ts",
+              detect=("tsconfig.json", "*.ts", "*.tsx")),
     Toolchain("go", LANG, "Go toolchain (distro golang-go)",
               apt=("golang-go",), note="distro Go (1.19 on bookworm)",
-              test="go version"),
+              test="go version",
+              detect=("go.mod", "*.go")),
     Toolchain("java", LANG, "JDK + Maven (default-jdk, maven)",
               apt=("default-jdk", "maven"),
-              test="javac -version && printf 'class T{public static void main(String[] a){}}' > /tmp/T.java && cd /tmp && javac T.java && echo OK"),
+              test="javac -version && printf 'class T{public static void main(String[] a){}}' > /tmp/T.java && cd /tmp && javac T.java && echo OK",
+              detect=("pom.xml", "build.gradle", "build.gradle.kts", "*.java")),
     Toolchain("csharp", LANG, ".NET SDK (LTS, dotnet-install into ~/.dotnet)",
               apt=("libicu72",), user_run=DOTNET_RUN,
               path=("/home/dev/.dotnet",), env=(("DOTNET_ROOT", "/home/dev/.dotnet"),),
-              test="dotnet --version"),
+              test="dotnet --version",
+              detect=("*.sln", "*.csproj", "*.cs")),
     Toolchain("qsharp", LANG, "Q# (Quantum Development Kit, pip qsharp)",
               apt=("python3", "python3-pip"), user_run=QSHARP_RUN,
               note="Python module, no CLI: use python3 -c 'import qsharp; ...'",
-              test="python3 -c 'import qsharp; print(qsharp.eval(\"1+1\"))'"),
+              test="python3 -c 'import qsharp; print(qsharp.eval(\"1+1\"))'",
+              detect=("*.qs",)),
     Toolchain("cuda", GPU, "CUDA toolkit 12.8 (nvcc + libraries), needs --gpus at run time",
               root_run=CUDA_RUN, path=("/usr/local/cuda/bin",),
               env=(("LD_LIBRARY_PATH", "/usr/local/cuda/lib64"),), gpu=True,
               test="nvcc --version", size="~3-4 GB",
-              note="amd64 only; host needs NVIDIA driver + Container Toolkit"),
+              note="amd64 only; host needs NVIDIA driver + Container Toolkit",
+              detect=("*.cu", "*.cuh")),
     Toolchain("latex", TYPESET, "TeX Live minimal (base+recommended, latexmk)",
               apt=("texlive-latex-base", "texlive-latex-recommended",
                    "texlive-fonts-recommended", "latexmk"),
               size="moderate",
-              test="echo '\\documentclass{article}\\begin{document}hi\\end{document}' > /tmp/t.tex && cd /tmp && pdflatex -interaction=nonstopmode t.tex >/dev/null 2>&1 && test -f t.pdf && echo OK"),
+              test="echo '\\documentclass{article}\\begin{document}hi\\end{document}' > /tmp/t.tex && cd /tmp && pdflatex -interaction=nonstopmode t.tex >/dev/null 2>&1 && test -f t.pdf && echo OK",
+              detect=("*.tex", "*.bib", "*.sty", "*.cls")),
     Toolchain("latex-complete", TYPESET, "TeX Live full (adds extra+science, biber)",
               apt=("texlive-latex-base", "texlive-latex-recommended", "texlive-latex-extra",
                    "texlive-fonts-recommended", "texlive-science", "latexmk", "biber"),
@@ -432,24 +445,117 @@ TOOLCHAINS = [
               test="echo '\\documentclass{article}\\begin{document}hi\\end{document}' > /tmp/t.tex && cd /tmp && pdflatex -interaction=nonstopmode t.tex >/dev/null 2>&1 && test -f t.pdf && biber --version >/dev/null && echo OK"),
     Toolchain("sage", MATH, "SageMath (distro package, no docs/Jupyter)",
               apt=("sagemath",), size="large", note="distro Sage ~9.5; use conda for current",
-              test="sage --version"),
+              test="sage --version",
+              detect=("*.sage", "*.spyx")),
     Toolchain("sage-complete", MATH, "SageMath + documentation + Jupyter kernel",
               apt=("sagemath", "sagemath-doc", "sagemath-jupyter"),
               size="large", note="distro Sage ~9.5; use conda for current",
               test="sage --version"),
     Toolchain("lean", MATH, "Lean 4 via elan (stable)",
               user_run=LEAN_RUN, path=("/home/dev/.elan/bin",),
-              test="lean --version && lake --version"),
+              test="lean --version && lake --version",
+              detect=("lean-toolchain", "lakefile.lean", "lakefile.toml", "*.lean")),
     Toolchain("isabelle", MATH, "Isabelle2025-2 bundle (arch-aware download)",
               root_run=ISABELLE_RUN, size="~1.2 GB",
-              test="isabelle version"),
+              test="isabelle version",
+              detect=("ROOT", "*.thy")),
     Toolchain("tamarin", MATH, "Tamarin prover via Linuxbrew (+ maude, graphviz)",
               apt=("build-essential", "procps", "file", "graphviz"), user_run=TAMARIN_RUN,
               path=("/home/linuxbrew/.linuxbrew/bin",), size="heavy/slow",
-              test="tamarin-prover --version"),
+              test="tamarin-prover --version",
+              detect=("*.spthy", "*.sapic")),
 ]
 BY_NAME = {tc.name: tc for tc in TOOLCHAINS}
 ORDER = {tc.name: i for i, tc in enumerate(TOOLCHAINS)}
+
+# Directories --auto never descends into (plus anything dot-prefixed).
+SKIP_DIRS = {"node_modules", "target", "build", "dist", "out", "venv", "__pycache__",
+             "vendor", "third_party", "_build", "bin", "obj"}
+
+
+# ------------------------------------------------------------ --auto detection
+def detect_toolchains(root, limit=50000):
+    """Walk the project and match file names against each toolchain's `detect`
+    globs. Returns ({name: {pattern: count}}, files_seen, truncated). Symlinks
+    are not followed; dot-directories and SKIP_DIRS are pruned."""
+    hits = {}
+    seen = 0
+    truncated = False
+    rules = [(tc.name, tc.detect) for tc in TOOLCHAINS if tc.detect]
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames
+                             if not d.startswith(".") and d not in SKIP_DIRS)
+        for fn in filenames:
+            seen += 1
+            if seen > limit:
+                truncated = True
+                break
+            for name, pats in rules:
+                for pat in pats:
+                    if fnmatch.fnmatchcase(fn, pat):
+                        counts = hits.setdefault(name, {})
+                        counts[pat] = counts.get(pat, 0) + 1
+                        break
+        if truncated:
+            break
+    return hits, seen, truncated
+
+
+def _evidence(counts, pats):
+    """'Cargo.toml, 14 *.rs': markers by name, globs with their count, in
+    the order the table declares them."""
+    parts = []
+    for pat in pats:
+        n = counts.get(pat)
+        if not n:
+            continue
+        parts.append(pat if not any(c in pat for c in "*?[") else "%d %s" % (n, pat))
+    return ", ".join(parts)
+
+
+def propose_toolchains(root, explicit):
+    """Print what --auto found and ask. Returns the accepted toolchain names
+    (canonical order) or None if the user declined. Without a TTY the
+    proposal is accepted as is."""
+    hits, seen, truncated = detect_toolchains(root)
+    proposed = _dedup([tc.name for tc in TOOLCHAINS if tc.name in hits or tc.name in explicit])
+    print(">> scanned %d files under %s%s" % (seen, root, " (stopped at the scan limit)"
+                                                 if truncated else ""))
+    if not proposed:
+        print(">> nothing recognised; no toolchains proposed")
+    else:
+        print(">> proposed toolchains:")
+        width = max(len(n) for n in proposed)
+        for n in proposed:
+            tc = BY_NAME[n]
+            why = _evidence(hits.get(n, {}), tc.detect) if n in hits else "flag"
+            if n in hits and n in explicit:
+                why += ", flag"
+            extra = "  [%s]" % tc.size if tc.size else ""
+            print("   --%-*s  %s%s" % (width, n, why, extra))
+    if not sys.stdin.isatty():
+        print(">> no terminal; accepting the proposal")
+        return proposed
+    while True:
+        try:
+            ans = input(">> start with these? [Y]es / [e]dit / [n]o: ").strip().lower()
+        except EOFError:
+            return proposed
+        if ans in ("", "y", "yes"):
+            return proposed
+        if ans in ("n", "no"):
+            return None
+        if ans in ("e", "edit"):
+            try:
+                line = input(">> toolchain names, space-separated (empty for none): ")
+            except EOFError:
+                return proposed
+            names = [t.lstrip("-").lower() for t in line.split()]
+            bad = [t for t in names if t not in BY_NAME]
+            if bad:
+                print(">> unknown: %s (see creel --help)" % " ".join(bad))
+                continue
+            return [tc.name for tc in TOOLCHAINS if tc.name in names]
 
 
 # --------------------------------------------------------- Dockerfile render
@@ -572,7 +678,8 @@ def build_parser():
         description="Run Claude Code in a per-project Docker sandbox.",
         epilog="Flags define the FULL toolchain set and are saved to "
                ".creel/selection.json.\nPassing any toolchain flag replaces "
-               "the saved set; running with none recalls it.\nThe session mode "
+               "the saved set; running with none recalls it.\n--auto proposes a "
+               "set from the files in the project and asks first.\nThe session mode "
                "(--stateful/--stateless), --provision, and --mic are saved the same way.\n"
                "Forward args to claude after `--`, e.g. `creel --rust -- --model opus`.",
     )
@@ -587,6 +694,9 @@ def build_parser():
         groups[tc.category].add_argument("--" + tc.name, action="store_true", help=h)
 
     opt = p.add_argument_group("Options")
+    opt.add_argument("--auto", action="store_true",
+                     help="scan the project for source files, propose a toolchain set, "
+                          "and ask before building (explicit flags are added to it)")
     opt.add_argument("--shell", action="store_true", help="open bash instead of claude")
     opt.add_argument("--yolo", action="store_true",
                      help="launch claude with --dangerously-skip-permissions")
@@ -698,7 +808,14 @@ def main(argv=None):
     # the saved toolchain set.
     saved = json.loads(sel_file.read_text()) if sel_file.exists() else {}
     chosen = [tc.name for tc in TOOLCHAINS if getattr(args, tc.name.replace("-", "_"))]
-    if not chosen:
+    if args.auto:
+        # Detected set plus any explicit flags, confirmed interactively; the
+        # accepted set replaces the saved one exactly like explicit flags do.
+        chosen = propose_toolchains(project_dir, chosen)
+        if chosen is None:
+            print(">> aborted; selection unchanged")
+            return 0
+    elif not chosen:
         chosen = [n for n in saved.get("toolchains", []) if n in BY_NAME]
     mode = ("stateful" if args.stateful else
             "stateless" if args.stateless else saved.get("mode", "stateful"))

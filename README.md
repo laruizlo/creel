@@ -78,6 +78,26 @@ creel --go                 # image now has ONLY Go
 
 The saved set lives in `.creel/selection.json`, together with the session mode (see [Session state](#session-state)) and the provision command (see below).
 
+### Auto-detecting toolchains
+
+If you would rather not remember the flags, `--auto` works them out from the project:
+
+```
+$ creel --auto
+>> scanned 412 files under /home/me/proj
+>> proposed toolchains:
+   --rust      Cargo.toml, 37 *.rs
+   --python    pyproject.toml, 4 *.py
+   --latex     3 *.tex, 1 *.bib  [moderate]
+>> start with these? [Y]es / [e]dit / [n]o:
+```
+
+Each toolchain declares the file names that imply it (`Cargo.toml` or `*.rs` for Rust, `go.mod` or `*.go` for Go, `*.thy` or `ROOT` for Isabelle, and so on; the `detect` column in [Adding a toolchain](#adding-a-toolchain)). The scan skips dot-directories, `node_modules`, `target`, `build`, `dist`, and similar output folders, does not follow symlinks, and stops after 50,000 files. Every proposal shows its evidence, so an unexpected entry is easy to trace.
+
+Nothing is built until you answer. `Enter` or `y` accepts, `e` lets you type the set you actually want (space-separated names, empty for none), and `n` aborts leaving the saved selection untouched. Explicit toolchain flags given alongside `--auto` are added to the proposal (`creel --auto --lean`), which is how you add something the files cannot reveal. Detection always proposes the minimal variant: `--latex` rather than `--latex-complete`, `--gcc` rather than `--c`, `--sage` rather than `--sage-complete`; use `e` to upgrade. The accepted set replaces the saved one exactly as explicit flags do, and `--auto` itself is not saved: a later plain `creel` recalls the result rather than scanning again.
+
+Without a terminal (a script or CI), the proposal is accepted as printed.
+
 ### Extra provisioning
 
 `--provision CMD` bakes one extra shell command into the image as a final `RUN` layer, executed as the unprivileged `dev` user at build time:
@@ -94,6 +114,7 @@ Like the session mode, the command is saved in `.creel/selection.json` and recal
 
 | Flag | Effect |
 |------|--------|
+| `--auto` | Scan the project, propose a toolchain set from the files found, and ask before building |
 | `--shell` | Open `bash` in the container instead of launching `claude` |
 | `--yolo` | Launch `claude` with `--dangerously-skip-permissions` |
 | `--concise` | Load the [concise-output](https://github.com/NTCoding/claude-skillz/blob/main/concise-output/SKILL.md) skill for the session (terse, high-signal replies) |
@@ -393,6 +414,7 @@ Add one `Toolchain` entry to the `TOOLCHAINS` table. No Dockerfile editing: the 
 | `env` | `(KEY, VALUE)` pairs emitted as `ENV` |
 | `size` | help annotation, e.g. `"~1.2 GB"` |
 | `note` | caveat surfaced in help and printed at build time |
+| `detect` | file-name globs (`"Cargo.toml"`, `"*.rs"`) that make `--auto` propose the toolchain; list marker files first, they are shown by name |
 
 Prefer `apt` when a good package exists. Use `user_run` for anything that installs into a user home (rustup, elan, dotnet), and `root_run` for anything writing to system paths. Example:
 

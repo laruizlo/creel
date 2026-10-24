@@ -8,6 +8,18 @@ layers changed), or `--fresh` (stateful containers must be recreated).
 
 ## [Unreleased]
 
+### Added
+
+- `--auto` scans the project for marker files and source extensions, prints
+  the proposed toolchain set with the evidence for each entry, and asks
+  (accept, edit, abort) before anything builds. Explicit flags are merged in;
+  without a terminal the proposal is accepted. Each table row declares its
+  triggers in a new `detect` field.
+
+### Upgrade notes
+
+- No rebuild or `--fresh` needed; the image is unchanged.
+
 ## [1.1.0] - 2026-11-22
 
 ### Added
