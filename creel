@@ -468,34 +468,58 @@ TOOLCHAINS = [
 BY_NAME = {tc.name: tc for tc in TOOLCHAINS}
 ORDER = {tc.name: i for i, tc in enumerate(TOOLCHAINS)}
 
-# Directories --auto never descends into (plus anything dot-prefixed).
-SKIP_DIRS = {"node_modules", "target", "build", "dist", "out", "venv", "__pycache__",
-             "vendor", "third_party", "_build", "bin", "obj"}
+# Directories --auto never descends into (plus anything dot-prefixed and any
+# directory holding a pyvenv.cfg). Build outputs and vendored dependencies
+# only; `bin` is deliberately absent since src/bin and scripts/bin hold sources.
+SKIP_DIRS = {"node_modules", "target", "build", "dist", "out", "venv", "env",
+             "site-packages", "__pycache__", "vendor", "third_party", "_build", "obj"}
 
 
 # ------------------------------------------------------------ --auto detection
+def _detect_index():
+    """Compile the table's `detect` globs into O(1) lookups: exact names and
+    `*.ext` suffixes each map to [(toolchain, pattern)]; any other glob shape
+    falls back to fnmatch. Built once per scan."""
+    exact, suffix, other = {}, {}, []
+    for tc in TOOLCHAINS:
+        for pat in tc.detect:
+            if not any(c in pat for c in "*?["):
+                exact.setdefault(pat, []).append((tc.name, pat))
+            elif pat.startswith("*.") and not any(c in pat[1:] for c in "*?["):
+                suffix.setdefault(pat[1:], []).append((tc.name, pat))
+            else:
+                other.append((tc.name, pat))
+    return exact, suffix, other
+
+
 def detect_toolchains(root, limit=50000):
     """Walk the project and match file names against each toolchain's `detect`
     globs. Returns ({name: {pattern: count}}, files_seen, truncated). Symlinks
-    are not followed; dot-directories and SKIP_DIRS are pruned."""
+    are not followed; dot-directories, SKIP_DIRS, and virtualenvs are pruned.
+    A file counts once per toolchain, under the first pattern the table lists."""
+    exact, suffix, other = _detect_index()
     hits = {}
     seen = 0
     truncated = False
-    rules = [(tc.name, tc.detect) for tc in TOOLCHAINS if tc.detect]
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames
-                             if not d.startswith(".") and d not in SKIP_DIRS)
+        dirnames[:] = sorted(
+            d for d in dirnames
+            if not d.startswith(".") and d not in SKIP_DIRS
+            and not os.path.exists(os.path.join(dirpath, d, "pyvenv.cfg")))
         for fn in filenames:
-            seen += 1
-            if seen > limit:
+            if seen >= limit:
                 truncated = True
                 break
-            for name, pats in rules:
-                for pat in pats:
-                    if fnmatch.fnmatchcase(fn, pat):
-                        counts = hits.setdefault(name, {})
-                        counts[pat] = counts.get(pat, 0) + 1
-                        break
+            seen += 1
+            matches = list(exact.get(fn, ())) + list(suffix.get(os.path.splitext(fn)[1], ()))
+            matches += [(n, p) for n, p in other if fnmatch.fnmatchcase(fn, p)]
+            done = set()
+            for name, pat in sorted(matches, key=lambda m: BY_NAME[m[0]].detect.index(m[1])):
+                if name in done:
+                    continue
+                done.add(name)
+                counts = hits.setdefault(name, {})
+                counts[pat] = counts.get(pat, 0) + 1
         if truncated:
             break
     return hits, seen, truncated
@@ -513,49 +537,65 @@ def _evidence(counts, pats):
     return ", ".join(parts)
 
 
-def propose_toolchains(root, explicit):
-    """Print what --auto found and ask. Returns the accepted toolchain names
-    (canonical order) or None if the user declined. Without a TTY the
-    proposal is accepted as is."""
+def _ask(prompt):
+    """input() with the prompt on stderr, so stdout stays clean for
+    --print-dockerfile. EOF or Ctrl-C reads as None."""
+    sys.stderr.write(prompt)
+    sys.stderr.flush()
+    try:
+        return input()
+    except (EOFError, KeyboardInterrupt):
+        sys.stderr.write("\n")
+        return None
+
+
+def propose_toolchains(root, explicit, fallback):
+    """Print what --auto found (on stderr) and ask. Returns the accepted
+    toolchain names in canonical order, `fallback` (the saved set) when nothing
+    was recognised, or None if the user declined. Without a terminal the
+    proposal is accepted as printed."""
+    err = sys.stderr
     hits, seen, truncated = detect_toolchains(root)
-    proposed = _dedup([tc.name for tc in TOOLCHAINS if tc.name in hits or tc.name in explicit])
+    proposed = [tc.name for tc in TOOLCHAINS if tc.name in hits or tc.name in explicit]
     print(">> scanned %d files under %s%s" % (seen, root, " (stopped at the scan limit)"
-                                                 if truncated else ""))
+                                                 if truncated else ""), file=err)
     if not proposed:
-        print(">> nothing recognised; no toolchains proposed")
-    else:
-        print(">> proposed toolchains:")
-        width = max(len(n) for n in proposed)
-        for n in proposed:
-            tc = BY_NAME[n]
-            why = _evidence(hits.get(n, {}), tc.detect) if n in hits else "flag"
-            if n in hits and n in explicit:
-                why += ", flag"
-            extra = "  [%s]" % tc.size if tc.size else ""
-            print("   --%-*s  %s%s" % (width, n, why, extra))
-    if not sys.stdin.isatty():
-        print(">> no terminal; accepting the proposal")
+        print(">> nothing recognised; keeping the saved selection: %s"
+              % (" ".join(fallback) or "none"), file=err)
+        return list(fallback)
+    print(">> proposed toolchains:", file=err)
+    width = max(len(n) for n in proposed)
+    for n in proposed:
+        tc = BY_NAME[n]
+        why = _evidence(hits.get(n, {}), tc.detect) if n in hits else "flag"
+        if n in hits and n in explicit:
+            why += ", flag"
+        extra = "  [%s]" % tc.size if tc.size else ""
+        print("   --%-*s  %s%s" % (width, n, why, extra), file=err)
+    if sys.stdin is None or not sys.stdin.isatty():
+        print(">> no terminal; accepting the proposal", file=err)
         return proposed
     while True:
-        try:
-            ans = input(">> start with these? [Y]es / [e]dit / [n]o: ").strip().lower()
-        except EOFError:
-            return proposed
+        ans = _ask(">> start with these? [Y]es / [e]dit / [n]o: ")
+        if ans is None:
+            return None
+        ans = ans.strip().lower()
         if ans in ("", "y", "yes"):
             return proposed
         if ans in ("n", "no"):
             return None
-        if ans in ("e", "edit"):
-            try:
-                line = input(">> toolchain names, space-separated (empty for none): ")
-            except EOFError:
-                return proposed
+        if ans not in ("e", "edit"):
+            print(">> please answer y, e, or n", file=err)
+            continue
+        while True:
+            line = _ask(">> toolchain names, space-separated (empty for none): ")
+            if line is None:
+                return None
             names = [t.lstrip("-").lower() for t in line.split()]
             bad = [t for t in names if t not in BY_NAME]
-            if bad:
-                print(">> unknown: %s (see creel --help)" % " ".join(bad))
-                continue
-            return [tc.name for tc in TOOLCHAINS if tc.name in names]
+            if not bad:
+                return [tc.name for tc in TOOLCHAINS if tc.name in names]
+            print(">> unknown: %s (see creel --help)" % " ".join(bad), file=err)
 
 
 # --------------------------------------------------------- Dockerfile render
@@ -807,16 +847,20 @@ def main(argv=None):
     # session mode is saved alongside, but a mode flag alone never touches
     # the saved toolchain set.
     saved = json.loads(sel_file.read_text()) if sel_file.exists() else {}
+    saved_tcs = [n for n in saved.get("toolchains", []) if n in BY_NAME]
     chosen = [tc.name for tc in TOOLCHAINS if getattr(args, tc.name.replace("-", "_"))]
+    declined = False
     if args.auto:
         # Detected set plus any explicit flags, confirmed interactively; the
         # accepted set replaces the saved one exactly like explicit flags do.
-        chosen = propose_toolchains(project_dir, chosen)
-        if chosen is None:
-            print(">> aborted; selection unchanged")
-            return 0
+        # Declining keeps the saved set but still records the mode/provision/
+        # mic flags below, which are independent of the toolchain set.
+        chosen = propose_toolchains(project_dir, chosen, saved_tcs)
+        declined = chosen is None
+        if declined:
+            chosen = saved_tcs
     elif not chosen:
-        chosen = [n for n in saved.get("toolchains", []) if n in BY_NAME]
+        chosen = saved_tcs
     mode = ("stateful" if args.stateful else
             "stateless" if args.stateless else saved.get("mode", "stateful"))
     provision = (args.provision if args.provision is not None else
@@ -826,6 +870,9 @@ def main(argv=None):
     state = {"toolchains": chosen, "mode": mode, "provision": provision, "mic": mic}
     if state != saved:
         sel_file.write_text(json.dumps(state, indent=2) + "\n")
+    if declined:
+        print(">> aborted; toolchain selection unchanged", file=sys.stderr)
+        return 1
     selected = [BY_NAME[n] for n in chosen]
 
     content = render_dockerfile(selected, BASE_IMAGE, provision)
