@@ -140,7 +140,7 @@ CREEL_DRY_RUN=1 creel --go       # show the docker commands without running
 
 ## Supported toolchains
 
-Eighteen toolchains across four categories. "Method" is how each is installed: `apt` (Debian package), `npm` (global npm install on the Node base), or `script` (upstream installer, run as root or as the unprivileged `dev` user).
+Nineteen toolchains across four categories. "Method" is how each is installed: `apt` (Debian package), `npm` (global npm install on the Node base), or `script` (upstream installer, run as root or as the unprivileged `dev` user).
 
 ### Languages / compilers
 
@@ -150,6 +150,7 @@ Eighteen toolchains across four categories. "Method" is how each is installed: `
 | `--gcc` | GNU C (gcc, make, gdb) | apt |  |
 | `--cpp` | C++ (g++, cmake, make, gdb) | apt |  |
 | `--c` | fuller C (gcc, clang, make, cmake, gdb, valgrind) | apt |  |
+| `--valgrind` | Valgrind (memcheck et al.), combine with --gcc/--cpp/--rust | apt | analysis tool only, brings no compiler |
 | `--python` | python3, pip, venv, pipx | apt |  |
 | `--ts` | TypeScript (typescript, ts-node, tsx) on the Node base | npm |  |
 | `--go` | Go toolchain (distro golang-go) | apt | distro Go (1.19 on bookworm) |
@@ -183,6 +184,7 @@ Eighteen toolchains across four categories. "Method" is how each is installed: `
 A few of these deserve a word:
 
 - **`--gcc` vs `--c`.** `--gcc` is a minimal GNU C toolchain. `--c` is a fuller set that adds clang, cmake, and valgrind. They combine without conflict.
+- **`--valgrind`.** Standalone Valgrind for projects that use `--gcc`, `--cpp`, or `--rust` and do not want the rest of `--c`. It installs `libc6-dbg` alongside, which Valgrind needs on Debian to resolve glibc symbols. Redundant with `--c`, which already includes it.
 - **`--latex` vs `--latex-complete`.** `--latex` covers everyday documents (base + recommended packages, latexmk); `--latex-complete` adds `texlive-latex-extra`, `texlive-science`, and biber for bibliographies and heavier package needs. Likewise `--sage-complete` adds the Sage documentation and Jupyter kernel on top of `--sage`; the core `sagemath` package is monolithic, so `--sage` is already as small as Debian offers.
 - **`--go` and `--sage`** use the Debian package for a zero-maintenance, arch-agnostic install, which means they track the base image's distro version rather than the latest upstream. For current Go, swap in the official tarball; for current Sage, use conda.
 - **`--isabelle`** downloads the official bundle and picks the right architecture from `dpkg --print-architecture` (amd64 or arm64). The version is pinned in the script (see [Maintenance](#maintenance)).

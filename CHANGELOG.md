@@ -8,6 +8,19 @@ layers changed), or `--fresh` (stateful containers must be recreated).
 
 ## [Unreleased]
 
+### Added
+
+- `--valgrind` installs Valgrind on its own, for projects on `--gcc`, `--cpp`,
+  or `--rust` that do not want the rest of `--c`. Both it and `--c` now also
+  install `libc6-dbg`, which Valgrind needs on Debian to resolve glibc symbols
+  and which `--no-install-recommends` otherwise leaves out.
+
+### Upgrade notes
+
+- Projects that select `--c` get a changed apt layer and rebuild on the next
+  run; stateful containers need `creel --fresh` to pick the new image up.
+  Other selections are unaffected.
+
 ## [1.0.0] - 2026-10-24
 
 First tagged release. Summarizes what exists today rather than the commit
