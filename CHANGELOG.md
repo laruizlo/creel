@@ -8,6 +8,8 @@ layers changed), or `--fresh` (stateful containers must be recreated).
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-11-22
+
 ### Added
 
 - `--valgrind` installs Valgrind on its own, for projects on `--gcc`, `--cpp`,
