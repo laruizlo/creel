@@ -50,9 +50,13 @@ The script has a `#!/usr/bin/env python3` shebang and no extension, so it behave
 From any project root:
 
 ```sh
-creel --rust --cpp        # provision this project's image with Rust + C++
-creel                      # later runs reuse the saved toolchain set
+creel --auto --mic        # recommended: detect the project's toolchains, enable voice dictation
+creel                      # later runs reuse the saved toolchains and mic setting
 ```
+
+`--auto` proposes toolchains from the files in the project and asks before building anything (see [Auto-detecting toolchains](#auto-detecting-toolchains)). `--mic` lets Claude Code's `/voice` record from the host microphone; leave it out if you do not use dictation or your host is not supported (see [Voice dictation](#voice-dictation)).
+
+To choose the toolchains yourself, name them instead: `creel --rust --cpp`.
 
 First run inside a fresh setup you will need to authenticate once (see [Authentication](#authentication)). After that, every project shares the same login.
 
@@ -78,6 +82,28 @@ creel --go                 # image now has ONLY Go
 
 The saved set lives in `.creel/selection.json`, together with the session mode (see [Session state](#session-state)) and the provision command (see below).
 
+### Auto-detecting toolchains
+
+If you would rather not remember the flags, `--auto` works them out from the project:
+
+```
+$ creel --auto
+>> scanned 412 files under /home/me/proj
+>> proposed toolchains:
+   --rust      Cargo.toml, 37 *.rs
+   --python    pyproject.toml, 4 *.py
+   --latex     3 *.tex, 1 *.bib  [moderate]
+>> start with these? [Y]es / [e]dit / [n]o:
+```
+
+Each toolchain declares the file names that imply it (`Cargo.toml` or `*.rs` for Rust, `go.mod` or `*.go` for Go, `*.thy` or `ROOT` for Isabelle, and so on; the `detect` column in [Adding a toolchain](#adding-a-toolchain)). The scan skips dot-directories, virtualenvs (any directory holding a `pyvenv.cfg`, plus `venv`, `env`, `site-packages`), and build output or vendored dependencies (`node_modules`, `target`, `build`, `dist`, `out`, `obj`, `vendor`, `third_party`, `_build`, `__pycache__`). It does not follow symlinks and stops after 50,000 files. Every proposal shows its evidence, so an unexpected entry is easy to trace.
+
+Nothing is built until you answer. `Enter` or `y` accepts, `e` lets you type the set you actually want (space-separated names, empty for none), and `n` or `Ctrl-C` aborts with exit status 1, leaving the saved toolchain set untouched. Explicit toolchain flags given alongside `--auto` are added to the proposal (`creel --auto --lean`), which is how you add something the files cannot reveal. Detection always proposes the minimal variant: `--latex` rather than `--latex-complete`, `--gcc` rather than `--c`, `--sage` rather than `--sage-complete`; use `e` to upgrade. The accepted set replaces the saved one exactly as explicit flags do, and `--auto` itself is not saved: a later plain `creel` recalls the result rather than scanning again.
+
+If nothing is recognised, `--auto` keeps the saved selection and continues instead of proposing an empty image. Mode, provision, and mic flags passed on the same command line are recorded whatever you answer, since they are independent of the toolchain set. The proposal and prompts go to stderr, so `creel --auto --print-dockerfile > Dockerfile` still yields a clean file.
+
+Without a terminal (a script or CI), the proposal is accepted as printed.
+
 ### Extra provisioning
 
 `--provision CMD` bakes one extra shell command into the image as a final `RUN` layer, executed as the unprivileged `dev` user at build time:
@@ -94,6 +120,7 @@ Like the session mode, the command is saved in `.creel/selection.json` and recal
 
 | Flag | Effect |
 |------|--------|
+| `--auto` | Scan the project, propose a toolchain set from the files found, and ask before building |
 | `--shell` | Open `bash` in the container instead of launching `claude` |
 | `--yolo` | Launch `claude` with `--dangerously-skip-permissions` |
 | `--concise` | Load the [concise-output](https://github.com/NTCoding/claude-skillz/blob/main/concise-output/SKILL.md) skill for the session (terse, high-signal replies) |
@@ -393,6 +420,7 @@ Add one `Toolchain` entry to the `TOOLCHAINS` table. No Dockerfile editing: the 
 | `env` | `(KEY, VALUE)` pairs emitted as `ENV` |
 | `size` | help annotation, e.g. `"~1.2 GB"` |
 | `note` | caveat surfaced in help and printed at build time |
+| `detect` | file-name globs (`"Cargo.toml"`, `"*.rs"`) that make `--auto` propose the toolchain; list marker files first, they are shown by name |
 
 Prefer `apt` when a good package exists. Use `user_run` for anything that installs into a user home (rustup, elan, dotnet), and `root_run` for anything writing to system paths. Example:
 
