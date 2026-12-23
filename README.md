@@ -50,9 +50,13 @@ The script has a `#!/usr/bin/env python3` shebang and no extension, so it behave
 From any project root:
 
 ```sh
-creel --rust --cpp        # provision this project's image with Rust + C++
-creel                      # later runs reuse the saved toolchain set
+creel --auto --mic        # recommended: detect the project's toolchains, enable voice dictation
+creel                      # later runs reuse the saved toolchains and mic setting
 ```
+
+`--auto` proposes toolchains from the files in the project and asks before building anything (see [Auto-detecting toolchains](#auto-detecting-toolchains)). `--mic` lets Claude Code's `/voice` record from the host microphone; leave it out if you do not use dictation or your host is not supported (see [Voice dictation](#voice-dictation)).
+
+To choose the toolchains yourself, name them instead: `creel --rust --cpp`.
 
 First run inside a fresh setup you will need to authenticate once (see [Authentication](#authentication)). After that, every project shares the same login.
 
