@@ -25,7 +25,7 @@ Two reasons you might want Claude Code in a container:
 
 - Docker (daemon running, current user able to run `docker`)
 - Python 3.9+ (standard library only, nothing to `pip install`)
-- A Claude Code login: a Claude subscription (Pro/Max) or an Anthropic API key
+- A Claude Code login: a Claude subscription (Pro/Max/Ultra or whatever) or an Anthropic API key
 
 ---
 
