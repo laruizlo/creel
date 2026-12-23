@@ -8,6 +8,8 @@ layers changed), or `--fresh` (stateful containers must be recreated).
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-23
+
 ### Added
 
 - `--auto` scans the project for marker files and source extensions, prints
@@ -18,6 +20,10 @@ layers changed), or `--fresh` (stateful containers must be recreated).
   output, an empty proposal keeps the saved selection, declining exits 1 and
   still records mode/provision/mic flags, and all prompts go to stderr so
   `--print-dockerfile` output stays clean.
+
+### Changed
+
+- The README quick start recommends `creel --auto --mic` for any project.
 
 ### Upgrade notes
 
@@ -71,5 +77,7 @@ history that led here.
   settings and image. Run `creel --fresh` in each project to pick up the
   firewall, mic, and SoX changes.
 
-[Unreleased]: https://github.com/laruizlo/creel/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/laruizlo/creel/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/laruizlo/creel/releases/tag/v1.2.0
+[1.1.0]: https://github.com/laruizlo/creel/releases/tag/v1.1.0
 [1.0.0]: https://github.com/laruizlo/creel/releases/tag/v1.0.0

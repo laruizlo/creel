@@ -26,7 +26,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "1.1.0"  # single source of truth; the git tag v<version> mirrors it
+__version__ = "1.2.0"  # single source of truth; the git tag v<version> mirrors it
 
 # ------------------------------------------------------------------ config
 BASE_IMAGE = os.environ.get("CREEL_BASE_IMAGE", "node:22-bookworm-slim")
