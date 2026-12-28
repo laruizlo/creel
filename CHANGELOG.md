@@ -8,6 +8,32 @@ layers changed), or `--fresh` (stateful containers must be recreated).
 
 ## [Unreleased]
 
+### Added
+
+- `creel allow <site>` opens a site in the firewall of the running session,
+  with no restart, and remembers it for the project's later sessions.
+  `creel allow` lists the saved sites and `--remove` forgets one. The list is
+  kept on the host, outside the project, so the container cannot change it.
+
+### Fixed
+
+- `CREEL_FIREWALL_ALLOW` with more than one domain allowed none of them.
+- `CREEL_FIREWALL_ALLOW` was ignored when a stateful container already
+  existed; it now applies to every new session.
+
+### Security
+
+- When a stateful container restarted, the firewall setup ran as root with
+  toolchain directories that the `dev` user can write to first in `PATH`
+  (e.g. `~/.cargo/bin` with `--rust`). A program planted there could run as
+  root and change the firewall. Root now uses system directories only.
+
+### Upgrade notes
+
+- Image layers changed, so the next run rebuilds. `creel allow` works with
+  existing stateful containers; the security fix needs `creel --fresh`
+  (and `--regen` if the Dockerfile was hand-edited).
+
 ## [1.2.0] - 2026-12-23
 
 ### Added

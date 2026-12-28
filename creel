@@ -25,6 +25,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 __version__ = "1.2.0"  # single source of truth; the git tag v<version> mirrors it
 
@@ -116,6 +117,9 @@ WORKDIR /workspace"""
 FIREWALL_SH = r"""#!/bin/bash
 set -euo pipefail
 IFS=$'\n\t'
+# The image PATH starts with dev-writable toolchain directories; root must not
+# run anything from them.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 echo "[creel] configuring egress firewall..."
 
 DOCKER_DNS_RULES=$(iptables-save -t nat | grep '127\.0\.0\.11' || true)
@@ -182,9 +186,30 @@ echo "[creel] firewall active (default-deny egress, allowlist applied)."
 
 FW_ENTRY_SH = r"""#!/bin/bash
 set -euo pipefail
+# PATH starts with dev-writable directories, so root uses system ones only. The
+# command that gosu runs as dev gets the original back.
+user_path=$PATH
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 /usr/local/bin/creel-firewall.sh
 mkdir -p /run/creel && touch /run/creel/fw-ready
-exec gosu dev "$@"
+gosu=$(type -P gosu)
+export PATH=$user_path
+exec "$gosu" dev "$@"
+"""
+
+# Run as root through `docker exec` to open domains in a live container.
+# Prints "<domain> <ok|unresolved>" per argument. Passed on the command line
+# rather than baked into the image, so it works on existing containers.
+FW_ALLOW_SH = r"""set -euo pipefail
+ipset list -n allowed-domains >/dev/null
+for domain in "$@"; do
+  state=unresolved
+  for ip in $(dig +short +time=2 +tries=2 A "$domain" | grep -E '^[0-9.]+$' || true); do
+    ipset add -exist allowed-domains "$ip"
+    state=ok
+  done
+  echo "$domain $state"
+done
 """
 
 # --- concise-output skill: installed per session by --concise -------------
@@ -710,6 +735,170 @@ def find_pulse_socket():
     return None
 
 
+# ------------------------------------------------------- firewall allowlist
+# The saved allowlist lives in the host's state directory, not in .creel/: the
+# project is mounted read-write, so a list kept there would let the agent widen
+# its own access for the next session.
+def allow_store():
+    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local/state")
+    return Path(base).absolute() / "creel" / "allow.json"
+
+
+def store_exposed(project_dir):
+    """True when mounting this project would expose the saved allowlist."""
+    store = allow_store()
+    return any(project_dir.resolve() in s.parents for s in (store, store.resolve()))
+
+
+def load_allow(project_dir):
+    store = allow_store()
+    if store_exposed(project_dir) or not store.exists():
+        return []
+    return json.loads(store.read_text()).get(str(project_dir.resolve()), [])
+
+
+def save_allow(project_dir, domains):
+    store = allow_store()
+    data = json.loads(store.read_text()) if store.exists() else {}
+    data[str(project_dir.resolve())] = domains
+    if not domains:
+        del data[str(project_dir.resolve())]
+    store.parent.mkdir(parents=True, exist_ok=True)
+    tmp = store.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+    tmp.replace(store)
+
+
+def parse_site(text):
+    """Domain from `docs.rs` or a pasted URL, or None if it is not one."""
+    try:
+        host = urlsplit(text if "://" in text else "//" + text).hostname or ""
+    except ValueError:
+        return None
+    host = host.rstrip(".")
+    label = r"[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?"
+    return host if re.fullmatch(r"(%s\.)+[a-z][a-z0-9-]*[a-z0-9]" % label, host) else None
+
+
+def allow_cmd(ctr, domains):
+    # The explicit PATH matters: the image's starts with dev-writable
+    # directories, and this runs as root with NET_ADMIN.
+    return ["docker", "exec", "-u", "root", "-w", "/",
+            "-e", "PATH=/usr/sbin:/usr/bin:/sbin:/bin",
+            ctr, "/bin/bash", "-c", FW_ALLOW_SH, "creel-allow"] + domains
+
+
+def open_domains(ctr, domains):
+    """Open domains in a running firewalled container. Returns the ones that
+    did not resolve, or None if the firewall could not be changed."""
+    res = subprocess.run(allow_cmd(ctr, domains), capture_output=True, text=True)
+    if res.returncode != 0:
+        print("creel: could not update the firewall in %s: %s"
+              % (ctr, res.stderr.strip()), file=sys.stderr)
+        return None
+    return [line.split()[0] for line in res.stdout.splitlines()
+            if line.endswith(" unresolved")]
+
+
+def container_name(project_dir):
+    name = re.sub(r"[^a-z0-9_.-]", "-", project_dir.name.lower()) or "project"
+    return "creel-" + name
+
+
+def running_session(project_dir):
+    """(is this project's container running, does it have the firewall)."""
+    if shutil.which("docker") is None:
+        return False, False
+    info = subprocess.run(["docker", "inspect", container_name(project_dir)],
+                          capture_output=True, text=True)
+    if info.returncode != 0:
+        return False, False
+    c = json.loads(info.stdout)[0]
+    # Containers are named after the directory alone, so check that this one
+    # belongs to this project and not to another with the same name.
+    ours = "%s:%s" % (project_dir, WORKDIR) in (c["HostConfig"]["Binds"] or [])
+    return ours and c["State"]["Running"], c["Path"].endswith("creel-fw-entry")
+
+
+def allow_main(argv):
+    p = argparse.ArgumentParser(
+        prog="creel allow",
+        description="Let this project's sessions reach more sites through the "
+                    "firewall. Opens them in the running session, if there is "
+                    "one, and saves them for later sessions.")
+    p.add_argument("site", nargs="*", help="domain or URL, e.g. docs.rs; none lists "
+                                           "the saved sites")
+    p.add_argument("--remove", action="store_true",
+                   help="forget the given sites instead (a running session keeps "
+                        "them until it is restarted)")
+    args = p.parse_args(argv)
+    if args.remove and not args.site:
+        p.error("--remove needs a site")
+
+    # Accept a subdirectory of the project, like git does.
+    cwd = Path.cwd()
+    project_dir = next((d for d in [cwd, *cwd.parents] if (d / ".creel").is_dir()), None)
+    if project_dir is None:
+        print("creel: no creel project here; run this from the folder you "
+              "start creel in", file=sys.stderr)
+        return 1
+    if store_exposed(project_dir):
+        print("creel: %s is inside this project, where the container could edit "
+              "it; set XDG_STATE_HOME to a folder outside" % allow_store(),
+              file=sys.stderr)
+        return 1
+
+    saved = load_allow(project_dir)
+    if not args.site:
+        print("\n".join(saved) if saved else "no extra sites allowed for %s" % project_dir)
+        return 0
+
+    domains = []
+    for text in args.site:
+        d = parse_site(text)
+        if d is None:
+            print("creel: not a domain: %s (wildcards and IP addresses are not "
+                  "supported)" % text, file=sys.stderr)
+            return 2
+        domains.append(d)
+    domains = _dedup(domains)
+
+    ctr = container_name(project_dir)
+    if args.remove:
+        missing = [d for d in domains if d not in saved]
+        if missing:
+            print("creel: not in the saved list: " + " ".join(missing), file=sys.stderr)
+            return 1
+        if DRY_RUN:
+            print("DRY forget:", " ".join(domains))
+            return 0
+        save_allow(project_dir, [d for d in saved if d not in domains])
+        print(">> forgot " + " ".join(domains))
+        if running_session(project_dir)[0]:
+            print(">> still open in the running session; `creel --stop` ends it")
+        return 0
+
+    if DRY_RUN:
+        print("DRY allow: ", shlex.join(allow_cmd(ctr, domains)))
+        return 0
+    running, has_fw = running_session(project_dir)
+    failed = []
+    if running and has_fw:
+        failed = open_domains(ctr, domains)
+        if failed is None:
+            return 1
+        for d in failed:
+            print("creel: %s does not resolve; not saved" % d, file=sys.stderr)
+    good = [d for d in domains if d not in failed]
+    if good:
+        save_allow(project_dir, _dedup(saved + good))
+        where = ("open now and in later sessions" if running and has_fw else
+                 "saved; the running session has no firewall" if running else
+                 "saved for the next session")
+        print(">> %s: %s" % (" ".join(good), where))
+    return 1 if failed else 0
+
+
 # ---------------------------------------------------------------- CLI
 def build_parser():
     p = argparse.ArgumentParser(
@@ -721,6 +910,8 @@ def build_parser():
                "the saved set; running with none recalls it.\n--auto proposes a "
                "set from the files in the project and asks first.\nThe session mode "
                "(--stateful/--stateless), --provision, and --mic are saved the same way.\n"
+               "`creel allow <site>` opens a site in the firewall, also for a "
+               "running session\n(see creel allow --help).\n"
                "Forward args to claude after `--`, e.g. `creel --rust -- --model opus`.",
     )
     groups = {}
@@ -817,6 +1008,8 @@ def run_tests(selected, image_tag, gpu_args):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["allow"]:
+        return allow_main(argv[1:])
     pre, passthru = split_passthrough(argv)
     args = build_parser().parse_args(normalize_flags(pre))
 
@@ -827,7 +1020,7 @@ def main(argv=None):
     box.mkdir(exist_ok=True)
     sel_file = box / "selection.json"
 
-    ctr = "creel-" + project_name
+    ctr = container_name(project_dir)
 
     if args.stateful and args.stateless:
         print("creel: --stateful and --stateless are mutually exclusive", file=sys.stderr)
@@ -931,6 +1124,10 @@ def main(argv=None):
     if RUN_EXTRA:
         common += shlex.split(RUN_EXTRA)
 
+    # Stateless containers get the whole allowlist through the environment. A
+    # stateful one outlives later `creel allow` calls, so its list is applied
+    # by `docker exec` at the start of each session instead.
+    allow = _dedup(FW_ALLOW.split() + load_allow(project_dir))
     fw_args = []
     if args.firewall:
         # SETUID/SETGID are required by the entrypoint's `gosu dev`; with
@@ -938,8 +1135,8 @@ def main(argv=None):
         fw_args = ["--cap-add=NET_ADMIN", "--cap-add=NET_RAW",
                    "--cap-add=SETUID", "--cap-add=SETGID", "--user", "root",
                    "--entrypoint", "/usr/local/bin/creel-fw-entry"]
-        if FW_ALLOW:
-            fw_args += ["-e", "CREEL_FIREWALL_ALLOW=" + FW_ALLOW]
+        if allow and mode == "stateless":
+            fw_args += ["-e", "CREEL_FIREWALL_ALLOW=" + "\n".join(allow)]
 
     env_args = []
     for var in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
@@ -990,6 +1187,8 @@ def main(argv=None):
                     print("DRY test %s:" % tc.name, shlex.join(tcmd))
         elif mode == "stateful":
             print("DRY create:", shlex.join(create))
+            if args.firewall and allow:
+                print("DRY allow: ", shlex.join(allow_cmd(ctr, allow)))
             print("DRY exec:  ", shlex.join(execv))
         else:
             print("DRY run:  ", shlex.join(run))
@@ -1040,7 +1239,8 @@ def main(argv=None):
             subprocess.run(["docker", "start", ctr], check=True, stdout=subprocess.DEVNULL)
     else:
         subprocess.run(create, check=True, stdout=subprocess.DEVNULL)
-        fw_wait = bool(args.firewall)
+        has_fw = args.firewall
+        fw_wait = has_fw
 
     if fw_wait:
         # The entrypoint applies iptables rules before touching the sentinel;
@@ -1061,6 +1261,11 @@ def main(argv=None):
             print("creel: firewall did not come up; see `docker logs %s`" % ctr,
                   file=sys.stderr)
             return 1
+
+    if has_fw and allow:
+        for d in open_domains(ctr, allow) or []:
+            print(">> note (firewall): %s does not resolve; not opened" % d,
+                  file=sys.stderr)
 
     os.execvp("docker", execv)  # replace process: hands TTY, signals, exit code to docker
 

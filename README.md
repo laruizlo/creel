@@ -66,6 +66,7 @@ First run inside a fresh setup you will need to authenticate once (see [Authenti
 
 ```
 creel [toolchain flags] [options] [-- <args forwarded to claude>]
+creel allow [--remove] [<site> ...]     # open sites in the firewall
 ```
 
 ### Toolchain flags
@@ -160,6 +161,7 @@ creel --rust --provision 'cargo install cargo-mutants'   # extra tool, baked in
 creel --rust --yolo                  # unattended; the default-deny firewall is already on
 creel --shell                        # poke around the current project's image
 creel --stop                         # stop this project's persistent container
+creel allow docs.rs                  # let this project's sessions reach docs.rs
 CREEL_DRY_RUN=1 creel --go       # show the docker commands without running
 ```
 
@@ -334,20 +336,40 @@ The CUDA test is `nvcc --version`, which validates the toolkit without requiring
 
 A default-deny egress firewall is applied inside the container **by default**, so the agent can reach only an allowlist and nothing else. This is the strongest of the sandboxing options and pairs naturally with `--yolo`. Pass `--no-firewall` to disable it for a session.
 
-What it allows by default: DNS, loopback, the local host network, established connections, GitHub's published IP ranges (fetched from the `/meta` API so `git` and `gh` work), and these resolved domains: `registry.npmjs.org`, `api.anthropic.com`, `sentry.io`, `statsig.anthropic.com`, `statsig.com`, plus the common package registries `pypi.org`, `files.pythonhosted.org`, `crates.io`, `static.crates.io`, `index.crates.io`, `deb.debian.org`, `security.debian.org`. Everything else outbound is rejected. Add more with `CREEL_FIREWALL_ALLOW`:
+What it allows by default: DNS, loopback, the local host network, established connections, GitHub's published IP ranges (fetched from the `/meta` API so `git` and `gh` work), and these resolved domains: `registry.npmjs.org`, `api.anthropic.com`, `sentry.io`, `statsig.anthropic.com`, `statsig.com`, plus the common package registries `pypi.org`, `files.pythonhosted.org`, `crates.io`, `static.crates.io`, `index.crates.io`, `deb.debian.org`, `security.debian.org`. Everything else outbound is rejected.
+
+### Allowing more sites
+
+When Claude needs a site that is blocked, open another terminal in the project and name it:
+
+```sh
+creel allow docs.rs                        # a domain or a pasted URL; several at once also work
+creel allow                                # list this project's extra sites
+creel allow --remove docs.rs               # forget it
+```
+
+The site opens in the running session immediately, with no restart, and is remembered for that project's later sessions. Without a running session it is just saved. Removing a site does not close it in a session that is already running; `creel --stop` and a new session do.
+
+- **Only you can do this.** The command runs on the host. The list is stored in `~/.local/state/creel/allow.json` (or under `$XDG_STATE_HOME`), not in `.creel/`, because the container can write to the project and could otherwise widen its own access.
+- **Each name is exact.** `example.com` does not include `www.example.com` or `api.example.com`, and wildcards are not supported.
+- **Sites are opened by IP address.** Other sites served from the same addresses, as on a shared CDN, become reachable too. If a site moves to new addresses and stops responding, run `creel allow` for it again; every new session also looks the addresses up afresh.
+
+To allow sites in every project, or for one launch only, set `CREEL_FIREWALL_ALLOW` instead. It is not saved, but in a stateful container the sites stay open until the container stops:
 
 ```sh
 CREEL_FIREWALL_ALLOW="proxy.golang.org sum.golang.org" creel
 ```
 
-How it works: the firewall machinery (a small init script plus `iptables`/`ipset`/`gosu`) is baked into every image, so the firewall is a pure run-time toggle needing no rebuild. When on, the container is granted `NET_ADMIN` and `NET_RAW` (plus `SETUID`/`SETGID` so `gosu` can drop privileges), starts as root just long enough for an entrypoint to apply the `iptables` rules, then drops to the unprivileged `dev` user via `gosu` before running Claude Code. The init script fails closed: if it cannot confirm that egress is actually restricted (it verifies that `example.com` is unreachable), the container aborts rather than running unprotected. In stateful mode, `creel` additionally waits for the entrypoint's ready signal before exec'ing into the container, so a session never starts ahead of the rules.
+### How it works
+
+The firewall machinery (a small init script plus `iptables`/`ipset`/`gosu`) is baked into every image, so the firewall is a pure run-time toggle needing no rebuild. When on, the container is granted `NET_ADMIN` and `NET_RAW` (plus `SETUID`/`SETGID` so `gosu` can drop privileges), starts as root just long enough for an entrypoint to apply the `iptables` rules, then drops to the unprivileged `dev` user via `gosu` before running Claude Code. The init script fails closed: if it cannot confirm that egress is actually restricted (it verifies that `example.com` is unreachable), the container aborts rather than running unprotected. In stateful mode, `creel` additionally waits for the entrypoint's ready signal before exec'ing into the container, so a session never starts ahead of the rules.
 
 Two things to know:
 
 - **Authenticate first.** The OAuth login flow may touch domains outside the allowlist. Log in once with `--no-firewall` (the token persists in the auth volume); work sessions only need `api.anthropic.com`.
 - **Trade-off with capabilities.** The firewall necessarily adds `NET_ADMIN`/`NET_RAW` (and `SETUID`/`SETGID`, used once by the entrypoint to shed root), which the fully-locked posture drops. This is a deliberate exchange: slightly more container capability in return for a hard egress boundary. The rest of the hardening (unprivileged final user, `no-new-privileges`, everything else dropped) is unchanged. If you prefer zero added capabilities over the egress boundary, run with `--no-firewall`.
 
-If a session behaves as though the network is down, it usually means something it needs is not on the allowlist; add the domain via `CREEL_FIREWALL_ALLOW` and rerun.
+If a session behaves as though the network is down, it usually means something it needs is not on the allowlist; add it with `creel allow <site>`.
 
 ---
 
@@ -386,7 +408,7 @@ All customization is via environment variables, no editing required:
 | `CREEL_DATA_VOLUME` | `creel-data` | Named volume for session/history data |
 | `CREEL_RUN_EXTRA` | (empty) | Extra `docker run` flags, split with shell quoting rules |
 | `CREEL_GPUS` | `all` | Value for `--gpus` when a GPU toolchain is selected; empty omits it |
-| `CREEL_FIREWALL_ALLOW` | (empty) | Extra domains to allow through the firewall, space-separated |
+| `CREEL_FIREWALL_ALLOW` | (empty) | Extra domains to allow through the firewall, space-separated (see also [`creel allow`](#allowing-more-sites)) |
 | `CREEL_MIC_SOCKET` | (auto-detected) | Host audio socket forwarded by `--mic`, when auto-detection misses |
 | `CREEL_PROVISION` | (unset) | Default for `--provision` when the flag is absent |
 | `CREEL_DRY_RUN` | (unset) | If set, print the `docker build`/`docker run` commands and exit |
@@ -491,7 +513,7 @@ Add `.creel/` to your project `.gitignore`, or commit `Dockerfile` and `selectio
 - **Tamarin build is slow or fails** — Linuxbrew in Docker is finicky and slow on first build. Rerun; if it keeps failing, that flag is the most fragile and the least essential to keep.
 - **Dockerfile changes are ignored** — you probably hand-edited it, so the guard is protecting your edits. Use `--regen` to overwrite, or edit the script's template instead.
 - **A newly added toolchain is missing from the session** — in stateful mode the persistent container keeps running on its original image. Run `creel --fresh` to recreate it on the current image (this discards in-container state).
-- **Session behaves as though the network is down** — the default firewall is blocking a domain the session needs. Add it via `CREEL_FIREWALL_ALLOW`, or run with `--no-firewall` if you don't want the egress boundary.
+- **Session behaves as though the network is down** — the default firewall is blocking a domain the session needs. Add it with `creel allow <site>` from another terminal, or run with `--no-firewall` if you don't want the egress boundary.
 
 ---
 
