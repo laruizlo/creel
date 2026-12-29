@@ -8,6 +8,8 @@ layers changed), or `--fresh` (stateful containers must be recreated).
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-29
+
 ### Added
 
 - `creel allow <site>` opens a site in the firewall of the running session,
@@ -103,7 +105,8 @@ history that led here.
   settings and image. Run `creel --fresh` in each project to pick up the
   firewall, mic, and SoX changes.
 
-[Unreleased]: https://github.com/laruizlo/creel/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/laruizlo/creel/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/laruizlo/creel/releases/tag/v1.3.0
 [1.2.0]: https://github.com/laruizlo/creel/releases/tag/v1.2.0
 [1.1.0]: https://github.com/laruizlo/creel/releases/tag/v1.1.0
 [1.0.0]: https://github.com/laruizlo/creel/releases/tag/v1.0.0
