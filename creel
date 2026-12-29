@@ -104,7 +104,7 @@ RUN userdel -r node 2>/dev/null || true; groupdel node 2>/dev/null || true; \
     groupadd -g ${HOST_GID} dev 2>/dev/null || true; \
     useradd -u ${HOST_UID} -g ${HOST_GID} -m -s /bin/bash dev; \
     echo 'dev ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/dev; \
-    mkdir -p /home/dev/.claude /home/dev/.local/share/claude /workspace; \
+    mkdir -p @AGENT_DIRS@ /workspace; \
     chown -R dev:dev /home/dev /workspace
 
 USER dev
@@ -385,12 +385,38 @@ Plan:
 
 
 @dataclass(frozen=True)
+class Agent:
+    name: str                       # selection key
+    label: str                      # name shown to people
+    npm: str                        # npm package that provides the CLI
+    command: str                    # executable to launch
+    yolo: tuple = ()                # arguments --yolo adds
+    volumes: tuple = ()             # (named volume, container path) pairs
+    env: tuple = ()                 # (KEY, VALUE) ENV pairs baked into the image
+    pass_env: tuple = ()            # host variables forwarded when set
+
+
+# ------------------------------------------------------------- coding agents
+AGENTS = [
+    Agent("claude", "Claude Code",
+          npm="@anthropic-ai/claude-code", command="claude",
+          yolo=("--dangerously-skip-permissions",),
+          volumes=((AUTH_VOLUME, "/home/dev/.claude"),
+                   (DATA_VOLUME, "/home/dev/.local/share/claude")),
+          env=(("CLAUDE_CONFIG_DIR", "/home/dev/.claude"),),
+          pass_env=("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")),
+]
+AGENT_BY_NAME = {a.name: a for a in AGENTS}
+DEFAULT_AGENT = "claude"
+
+
+@dataclass(frozen=True)
 class Toolchain:
     name: str                       # --flag, attribute, selection key
     category: str                   # help grouping
     summary: str                    # one-line help
     apt: tuple = ()                 # apt packages (batched into one root layer)
-    npm: tuple = ()                 # npm -g packages (added to the claude layer)
+    npm: tuple = ()                 # npm -g packages (added to the agent layer)
     root_run: str = ""              # extra root RUN block (before user switch)
     user_run: str = ""              # RUN block executed as the dev user
     path: tuple = ()                # PATH entries to prepend
@@ -632,8 +658,9 @@ def _dedup(seq):
     return out
 
 
-def render_dockerfile(selected, base_image, provision=""):
-    """Render a minimal Dockerfile for the selected toolchains (canonical order)."""
+def render_dockerfile(selected, base_image, agent, provision=""):
+    """Render a minimal Dockerfile for the agent and the selected toolchains
+    (canonical order)."""
     selected = sorted(selected, key=lambda tc: ORDER[tc.name])
 
     apt = _dedup(BASE_APT + [p for tc in selected for p in tc.apt])
@@ -659,8 +686,8 @@ def render_dockerfile(selected, base_image, provision=""):
     L.append("        " + " ".join(apt) + " \\")
     L.append(" && rm -rf /var/lib/apt/lists/*")
     L.append("")
-    L.append("# --- Claude Code CLI (+ selected npm globals) ---------------------")
-    L.append("RUN npm install -g @anthropic-ai/claude-code" + ((" " + " ".join(npm)) if npm else ""))
+    L.append(("# --- %s CLI (+ selected npm globals) " % agent.label).ljust(68, "-"))
+    L.append("RUN npm install -g " + " ".join([agent.npm] + npm))
     L.append("")
     L.append("# --- egress firewall machinery (activated at run time by --firewall)")
     L.append("# Scripts are base64-embedded so the build works on both the legacy")
@@ -674,7 +701,7 @@ def render_dockerfile(selected, base_image, provision=""):
     for r in root_runs:
         L.append(r)
         L.append("")
-    L.append(USER_BLOCK)
+    L.append(USER_BLOCK.replace("@AGENT_DIRS@", " ".join(path for _, path in agent.volumes)))
     L.append("")
     for r in user_runs:
         L.append(r)
@@ -689,7 +716,8 @@ def render_dockerfile(selected, base_image, provision=""):
         L.append('ENV %s="%s"' % (k, v))
     if paths:
         L.append('ENV PATH="' + ":".join(paths) + ':${PATH}"')
-    L.append('ENV CLAUDE_CONFIG_DIR="/home/dev/.claude"')
+    for k, v in agent.env:
+        L.append('ENV %s="%s"' % (k, v))
     return "\n".join(L) + "\n"
 
 
@@ -1067,8 +1095,9 @@ def main(argv=None):
         print(">> aborted; toolchain selection unchanged", file=sys.stderr)
         return 1
     selected = [BY_NAME[n] for n in chosen]
+    agent = AGENT_BY_NAME[DEFAULT_AGENT]
 
-    content = render_dockerfile(selected, BASE_IMAGE, provision)
+    content = render_dockerfile(selected, BASE_IMAGE, agent, provision)
     if args.print_dockerfile:
         sys.stdout.write(content)
         return 0
@@ -1098,10 +1127,10 @@ def main(argv=None):
     common = ["--name", ctr,
               "--hostname", project_name,
               "-v", "%s:%s" % (project_dir, WORKDIR),
-              "-w", WORKDIR,
-              "-v", "%s:/home/dev/.claude" % AUTH_VOLUME,
-              "-v", "%s:/home/dev/.local/share/claude" % DATA_VOLUME,
-              "--security-opt=no-new-privileges", "--cap-drop=ALL"]
+              "-w", WORKDIR]
+    for volume, path in agent.volumes:
+        common += ["-v", "%s:%s" % (volume, path)]
+    common += ["--security-opt=no-new-privileges", "--cap-drop=ALL"]
     common += gpu_args
 
     gitconfig = Path.home() / ".gitconfig"
@@ -1139,16 +1168,16 @@ def main(argv=None):
             fw_args += ["-e", "CREEL_FIREWALL_ALLOW=" + "\n".join(allow)]
 
     env_args = []
-    for var in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
+    for var in agent.pass_env:
         if os.environ.get(var):
             env_args += ["-e", "%s=%s" % (var, os.environ[var])]
 
     if args.shell:
         cmd = ["bash"]
     else:
-        cmd = ["claude"]
+        cmd = [agent.command]
         if args.yolo:
-            cmd.append("--dangerously-skip-permissions")
+            cmd += agent.yolo
         cmd += passthru
 
     # --concise is a per-session toggle. The launch command is wrapped in a
