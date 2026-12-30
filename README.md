@@ -58,7 +58,7 @@ creel                      # later runs reuse the saved toolchains and mic setti
 
 To choose the toolchains yourself, name them instead: `creel --rust --cpp`.
 
-First run inside a fresh setup you will need to authenticate once (see [Authentication](#authentication)). After that, every project shares the same login.
+With a Claude subscription, log in once with `creel login` before the first session (see [Authentication](#authentication)). After that, every project shares the same login.
 
 ---
 
@@ -67,6 +67,7 @@ First run inside a fresh setup you will need to authenticate once (see [Authenti
 ```
 creel [toolchain flags] [options] [-- <args forwarded to claude>]
 creel allow [--remove] [<site> ...]     # open sites in the firewall
+creel login [agent] [-- <login args>]   # log in once for all projects
 ```
 
 ### Toolchain flags
@@ -160,6 +161,7 @@ creel --rust --gcc --test            # build, then smoke-test each toolchain
 creel --rust --provision 'cargo install cargo-mutants'   # extra tool, baked in
 creel --rust --yolo                  # unattended; the default-deny firewall is already on
 creel --shell                        # poke around the current project's image
+creel login                          # log in to Claude for all projects
 creel --stop                         # stop this project's persistent container
 creel allow docs.rs                  # let this project's sessions reach docs.rs
 CREEL_DRY_RUN=1 creel --go       # show the docker commands without running
@@ -232,14 +234,16 @@ Claude Code stores its state under `~/.claude` (config, plus `.credentials.json`
 
 You can authenticate in any of three ways:
 
-1. **OAuth login (subscription).** On first use, run `creel --no-firewall --shell` (the login flow touches domains outside the firewall allowlist), then `claude` inside the container, and follow the printed URL/code flow. The token persists in the `creel-auth` volume, so you only do this once. Or authenticate in any single project and every project inherits it.
+1. **OAuth login (subscription).** Run `creel login` from any folder, open the printed link, and paste the code back. The token persists in the `creel-auth` volume, so you only do this once. Arguments after `--` go to Claude's own login command: `creel login -- --console` uses Anthropic Console billing instead of a subscription.
 2. **API key.** Export `ANTHROPIC_API_KEY` on the host; `creel` forwards it into the container.
 3. **OAuth token (subscription, headless).** Run `claude setup-token` on the host to mint a `CLAUDE_CODE_OAUTH_TOKEN`, export it, and `creel` forwards it.
+
+`creel login` runs in a throwaway container with the firewall off, because login pages use sites outside the allowlist. Your current folder is not mounted there, so no project code runs while the network is open. The first login builds a small image, `creel-login:claude`.
 
 To share your host login instead of an isolated volume, point the auth volume at your home directory:
 
 ```sh
-export CREEL_RUN_EXTRA="-v $HOME/.claude:/home/dev/.claude"
+export CREEL_AUTH_VOLUME="$HOME/.claude"
 ```
 
 ---
@@ -366,7 +370,7 @@ The firewall machinery (a small init script plus `iptables`/`ipset`/`gosu`) is b
 
 Two things to know:
 
-- **Authenticate first.** The OAuth login flow may touch domains outside the allowlist. Log in once with `--no-firewall` (the token persists in the auth volume); work sessions only need `api.anthropic.com`.
+- **Log in with `creel login`.** The OAuth login flow may touch domains outside the allowlist, so `creel login` runs without the firewall, away from your project. Work sessions only need `api.anthropic.com`.
 - **Trade-off with capabilities.** The firewall necessarily adds `NET_ADMIN`/`NET_RAW` (and `SETUID`/`SETGID`, used once by the entrypoint to shed root), which the fully-locked posture drops. This is a deliberate exchange: slightly more container capability in return for a hard egress boundary. The rest of the hardening (unprivileged final user, `no-new-privileges`, everything else dropped) is unchanged. If you prefer zero added capabilities over the egress boundary, run with `--no-firewall`.
 
 If a session behaves as though the network is down, it usually means something it needs is not on the allowlist; add it with `creel allow <site>`.
@@ -391,7 +395,7 @@ What to expect per host:
 - **macOS / Windows Docker Desktop**: does not work; Docker runs in a VM with no host audio socket to mount. Use the host OS dictation instead: the terminal is local, so dictated text reaches Claude Code in the container like any other typing.
 - **Headless hosts**: no audio server, same answer as above. When no socket is found, `creel` prints a note and starts the session without audio.
 
-Two requirements on the Claude Code side: voice needs a claude.ai account login (`/login` once inside the container, it persists in the auth volume; an `ANTHROPIC_API_KEY` alone does not qualify), and transcription streams over a WebSocket to `wss://api.anthropic.com/api/ws/speech_to_text/voice_stream`. That host is already on the firewall allowlist, so `/voice` works with the firewall on.
+Two requirements on the Claude Code side: voice needs a claude.ai account login (`creel login`; an `ANTHROPIC_API_KEY` alone does not qualify), and transcription streams over a WebSocket to `wss://api.anthropic.com/api/ws/speech_to_text/voice_stream`. That host is already on the firewall allowlist, so `/voice` works with the firewall on.
 
 If auto-detection picks the wrong socket (or none), point `CREEL_MIC_SOCKET` at the right one.
 
