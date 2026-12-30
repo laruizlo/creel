@@ -8,6 +8,17 @@ layers changed), or `--fresh` (stateful containers must be recreated).
 
 ## [Unreleased]
 
+### Added
+
+- `creel login` logs in to Claude Code once for all projects, from any folder.
+  It runs in a throwaway container with the firewall off and without the
+  current folder, and replaces the `creel --no-firewall --shell` steps.
+
+### Fixed
+
+- The README's way to share the host's Claude login failed with "Duplicate
+  mount point". Set `CREEL_AUTH_VOLUME="$HOME/.claude"` instead.
+
 ## [1.3.0] - 2026-12-29
 
 ### Added

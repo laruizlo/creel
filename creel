@@ -390,6 +390,7 @@ class Agent:
     label: str                      # name shown to people
     npm: str                        # npm package that provides the CLI
     command: str                    # executable to launch
+    login: tuple = ()               # command `creel login` runs
     yolo: tuple = ()                # arguments --yolo adds
     volumes: tuple = ()             # (named volume, container path) pairs
     env: tuple = ()                 # (KEY, VALUE) ENV pairs baked into the image
@@ -400,6 +401,7 @@ class Agent:
 AGENTS = [
     Agent("claude", "Claude Code",
           npm="@anthropic-ai/claude-code", command="claude",
+          login=("claude", "auth", "login"),
           yolo=("--dangerously-skip-permissions",),
           volumes=((AUTH_VOLUME, "/home/dev/.claude"),
                    (DATA_VOLUME, "/home/dev/.local/share/claude")),
@@ -927,6 +929,57 @@ def allow_main(argv):
     return 1 if failed else 0
 
 
+# ---------------------------------------------------------------- login
+def user_build_args():
+    """`docker build` arguments that match the image's user to the host's."""
+    uid = os.getuid() if hasattr(os, "getuid") else 1000
+    gid = os.getgid() if hasattr(os, "getgid") else 1000
+    return ["--build-arg", "BASE_IMAGE=" + BASE_IMAGE,
+            "--build-arg", "HOST_UID=" + str(uid),
+            "--build-arg", "HOST_GID=" + str(gid)]
+
+
+def volume_args(agent):
+    return [a for volume, path in agent.volumes for a in ("-v", "%s:%s" % (volume, path))]
+
+
+def login_main(argv):
+    pre, passthru = split_passthrough(argv)
+    p = argparse.ArgumentParser(
+        prog="creel login",
+        usage="creel login [agent] [-- <args for the agent's login command>]",
+        description="Log in to a coding agent, for all creel projects at once. "
+                    "Runs the agent's own login in a throwaway container with "
+                    "open network access and without the current folder.",
+        epilog="Example: `creel login claude -- --console` logs in with "
+               "Anthropic Console billing instead of a Claude subscription.")
+    p.add_argument("agent", nargs="?", default=DEFAULT_AGENT, choices=list(AGENT_BY_NAME),
+                   help="agent to log in to (default: %(default)s)")
+    agent = AGENT_BY_NAME[p.parse_args(pre).agent]
+
+    # A toolchain-free image of its own, so this works from any folder. The
+    # Dockerfile goes in on stdin: no build context and no .creel/ here.
+    tag = "creel-login:" + agent.name
+    build = ["docker", "build"] + user_build_args() + ["-t", tag, "-"]
+    # No firewall: login pages use hosts outside the allowlist. That is why the
+    # project is not mounted. CREEL_RUN_EXTRA applies because it may hold
+    # network settings the login needs too.
+    run = ["docker", "run", "--rm", "-it"] + volume_args(agent) + \
+          ["--security-opt=no-new-privileges", "--cap-drop=ALL"] + \
+          shlex.split(RUN_EXTRA) + [tag] + list(agent.login) + passthru
+
+    if DRY_RUN:
+        print("DRY build:", shlex.join(build))
+        print("DRY login:", shlex.join(run))
+        return 0
+    if shutil.which("docker") is None:
+        print("creel: docker not found on PATH", file=sys.stderr)
+        return 1
+    print(">> logging in to %s for all creel projects" % agent.label, flush=True)
+    subprocess.run(build, input=render_dockerfile([], BASE_IMAGE, agent), text=True, check=True)
+    os.execvp("docker", run)  # replace process: hands TTY, signals, exit code to docker
+
+
 # ---------------------------------------------------------------- CLI
 def build_parser():
     p = argparse.ArgumentParser(
@@ -940,6 +993,7 @@ def build_parser():
                "(--stateful/--stateless), --provision, and --mic are saved the same way.\n"
                "`creel allow <site>` opens a site in the firewall, also for a "
                "running session\n(see creel allow --help).\n"
+               "`creel login` logs in once for all projects (see creel login --help).\n"
                "Forward args to claude after `--`, e.g. `creel --rust -- --model opus`.",
     )
     groups = {}
@@ -1038,6 +1092,8 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["allow"]:
         return allow_main(argv[1:])
+    if argv[:1] == ["login"]:
+        return login_main(argv[1:])
     pre, passthru = split_passthrough(argv)
     args = build_parser().parse_args(normalize_flags(pre))
 
@@ -1111,25 +1167,17 @@ def main(argv=None):
     if provision:
         print(">> provision: " + provision)
 
-    uid = os.getuid() if hasattr(os, "getuid") else 1000
-    gid = os.getgid() if hasattr(os, "getgid") else 1000
-
     build = ["docker", "build"]
     if args.rebuild:
         build.append("--no-cache")
-    build += ["--build-arg", "BASE_IMAGE=" + BASE_IMAGE,
-              "--build-arg", "HOST_UID=" + str(uid),
-              "--build-arg", "HOST_GID=" + str(gid),
-              "-t", image_tag, str(box)]
+    build += user_build_args() + ["-t", image_tag, str(box)]
 
     gpu_args = ["--gpus", GPUS] if (GPUS and any(tc.gpu for tc in selected)) else []
 
     common = ["--name", ctr,
               "--hostname", project_name,
               "-v", "%s:%s" % (project_dir, WORKDIR),
-              "-w", WORKDIR]
-    for volume, path in agent.volumes:
-        common += ["-v", "%s:%s" % (volume, path)]
+              "-w", WORKDIR] + volume_args(agent)
     common += ["--security-opt=no-new-privileges", "--cap-drop=ALL"]
     common += gpu_args
 
