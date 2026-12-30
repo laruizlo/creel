@@ -10,9 +10,18 @@ layers changed), or `--fresh` (stateful containers must be recreated).
 
 ### Added
 
+- `--agent codex` runs OpenAI's Codex instead of Claude Code. The choice is
+  saved per project. Each agent has its own container, image and login, and
+  existing Claude projects are unchanged.
+- `creel login codex` logs in to Codex once for all projects.
 - `creel login` logs in to Claude Code once for all projects, from any folder.
   It runs in a throwaway container with the firewall off and without the
   current folder, and replaces the `creel --no-firewall --shell` steps.
+
+### Changed
+
+- `creel --stop` and `creel allow` cover the containers of all the project's
+  agents.
 
 ### Fixed
 

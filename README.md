@@ -4,7 +4,7 @@
 
 Lol
 
-Run [Claude Code](https://www.anthropic.com/claude-code) inside a per-project Docker sandbox.
+Run [Claude Code](https://www.anthropic.com/claude-code), or [Codex](https://developers.openai.com/codex/), inside a per-project Docker sandbox.
 
 `creel` generates a small Dockerfile in each project, builds a **local, per-project image** tagged from the directory name, and launches Claude Code inside it with your project bind-mounted and your login persisted in a named volume. Toolchains (compilers, proof assistants, TeX Live, and so on) are declared once in a metadata table and compiled into the image on demand, so each project pulls only what it needs.
 
@@ -25,7 +25,7 @@ Two reasons you might want Claude Code in a container:
 
 - Docker (daemon running, current user able to run `docker`)
 - Python 3.9+ (standard library only, nothing to `pip install`)
-- A Claude Code login: a Claude subscription (Pro/Max/Ultra or whatever) or an Anthropic API key
+- A login for the agent you use: a Claude subscription (Pro/Max/Ultra or whatever) or an Anthropic API key for Claude Code, a ChatGPT plan or an OpenAI API key for Codex
 
 ---
 
@@ -65,7 +65,7 @@ With a Claude subscription, log in once with `creel login` before the first sess
 ## Usage
 
 ```
-creel [toolchain flags] [options] [-- <args forwarded to claude>]
+creel [toolchain flags] [options] [-- <args forwarded to the agent>]
 creel allow [--remove] [<site> ...]     # open sites in the firewall
 creel login [agent] [-- <login args>]   # log in once for all projects
 ```
@@ -122,16 +122,17 @@ Like the session mode, the command is saved in `.creel/selection.json` and recal
 
 | Flag | Effect |
 |------|--------|
+| `--agent NAME` | Run this coding agent, `claude` or `codex` (saved per project; default `claude`; see [Other agents](#other-agents)) |
 | `--auto` | Scan the project, propose a toolchain set from the files found, and ask before building |
-| `--shell` | Open `bash` in the container instead of launching `claude` |
-| `--yolo` | Launch `claude` with `--dangerously-skip-permissions` |
-| `--concise` | Load the [concise-output](https://github.com/NTCoding/claude-skillz/blob/main/concise-output/SKILL.md) skill for the session (terse, high-signal replies) |
+| `--shell` | Open `bash` in the container instead of launching the agent |
+| `--yolo` | Launch the agent without permission prompts (`--dangerously-skip-permissions` for Claude, `--dangerously-bypass-approvals-and-sandbox` for Codex) |
+| `--concise` | Load the [concise-output](https://github.com/NTCoding/claude-skillz/blob/main/concise-output/SKILL.md) skill for the session (terse, high-signal replies; Claude only) |
 | `--no-firewall` | Disable the default-deny egress firewall (on by default) |
-| `--mic` | Forward the host PulseAudio/PipeWire socket so Claude Code's `/voice` dictation can record (saved per project; off by default, `--no-mic` turns it back off) |
+| `--mic` | Forward the host PulseAudio/PipeWire socket so Claude Code's `/voice` dictation can record (saved per project; off by default, `--no-mic` turns it back off; Claude only) |
 | `--stateless` | Use a throwaway container per session (saved per project) |
 | `--stateful` | Reuse a persistent per-project container (saved; the default) |
 | `--fresh` | Discard the persistent container and start over |
-| `--stop` | Stop the persistent container and exit |
+| `--stop` | Stop the project's persistent containers and exit |
 | `--provision CMD` | Bake `CMD` into the image as a final user `RUN` layer (saved per project) |
 | `--test` | Build, then run each selected toolchain's smoke test and report |
 | `--rebuild` | Rebuild the image with `--no-cache` |
@@ -141,9 +142,9 @@ Like the session mode, the command is saved in `.creel/selection.json` and recal
 | `--version` | Print the installed version and exit |
 | `-h`, `--help` | Grouped help listing every toolchain |
 
-### Forwarding arguments to Claude Code
+### Forwarding arguments to the agent
 
-Anything after a bare `--` is passed straight to `claude`:
+Anything after a bare `--` is passed straight to the agent, `claude` unless you chose another:
 
 ```sh
 creel --rust -- --model opus
@@ -162,6 +163,7 @@ creel --rust --provision 'cargo install cargo-mutants'   # extra tool, baked in
 creel --rust --yolo                  # unattended; the default-deny firewall is already on
 creel --shell                        # poke around the current project's image
 creel login                          # log in to Claude for all projects
+creel --agent codex                  # switch this project to Codex
 creel --stop                         # stop this project's persistent container
 creel allow docs.rs                  # let this project's sessions reach docs.rs
 CREEL_DRY_RUN=1 creel --go       # show the docker commands without running
@@ -248,11 +250,31 @@ export CREEL_AUTH_VOLUME="$HOME/.claude"
 
 ---
 
+## Other agents
+
+`--agent` picks the coding agent, and the project remembers it:
+
+```sh
+creel login codex                          # once, for all projects
+creel --agent codex                        # switch this project to Codex
+creel                                      # still Codex
+creel -- resume --last                     # arguments after -- go to Codex
+creel --agent claude                       # switch back
+```
+
+**Codex login.** `creel login codex` prints a link and a code to enter on any device, for a ChatGPT plan. Device code login must be allowed in your ChatGPT security settings. To use an API key instead: `printenv OPENAI_API_KEY | creel login codex -- --with-api-key`. If `CODEX_ACCESS_TOKEN` or `CODEX_API_KEY` is set on the host, it is forwarded to Codex, and only to Codex.
+
+**One container per agent.** Each agent a project uses gets its own container and image, so agents cannot read each other's logins and switching does not disturb the other one. They work on the same project folder, and you can run both at once from two terminals. The toolchain layers are shared, but tools installed during a session are not: put those in `--provision`. `--fresh` recreates only the current agent's container. `--stop` and `creel allow` cover all of them.
+
+**Codex settings.** Codex's own sandbox cannot run inside a hardened container, so the image turns it off and the container is the sandbox. Codex still decides when to ask you before acting. The image also turns off Codex's background server, whose files would clash between projects. Both live in `/etc/codex/config.toml` in the image; a `config.toml` in `~/.codex` can override them. To update Codex, run `creel --rebuild`, then `creel --fresh`.
+
+---
+
 ## How it works
 
 **Per-project image.** The image is tagged `creel/<project-dir-name>` and is local only. Nothing is pushed anywhere or shared between projects except the auth/data volumes.
 
-**Generated Dockerfile.** On each run, `creel` renders a Dockerfile from the toolchain table containing **only the selected toolchains**, then builds it. The build context is just `.creel/`, so it stays tiny regardless of project size (the project is bind-mounted at run time, never copied into the image).
+**Generated Dockerfile.** (`.creel/Dockerfile`, or `.creel/Dockerfile.codex` for Codex.) On each run, `creel` renders a Dockerfile from the toolchain table containing **only the selected toolchains**, then builds it. The build context is just `.creel/`, so it stays tiny regardless of project size (the project is bind-mounted at run time, never copied into the image).
 
 **Host-matched user.** The container runs as a `dev` user created with your host UID and GID, so files the agent writes into the project stay owned by you rather than by root.
 
@@ -340,7 +362,7 @@ The CUDA test is `nvcc --version`, which validates the toolkit without requiring
 
 A default-deny egress firewall is applied inside the container **by default**, so the agent can reach only an allowlist and nothing else. This is the strongest of the sandboxing options and pairs naturally with `--yolo`. Pass `--no-firewall` to disable it for a session.
 
-What it allows by default: DNS, loopback, the local host network, established connections, GitHub's published IP ranges (fetched from the `/meta` API so `git` and `gh` work), and these resolved domains: `registry.npmjs.org`, `api.anthropic.com`, `sentry.io`, `statsig.anthropic.com`, `statsig.com`, plus the common package registries `pypi.org`, `files.pythonhosted.org`, `crates.io`, `static.crates.io`, `index.crates.io`, `deb.debian.org`, `security.debian.org`. Everything else outbound is rejected.
+What it allows by default: DNS, loopback, the local host network, established connections, GitHub's published IP ranges (fetched from the `/meta` API so `git` and `gh` work), and these resolved domains: `registry.npmjs.org`, `api.anthropic.com`, `sentry.io`, `statsig.anthropic.com`, `statsig.com`, plus the common package registries `pypi.org`, `files.pythonhosted.org`, `crates.io`, `static.crates.io`, `index.crates.io`, `deb.debian.org`, `security.debian.org`. With Codex, `chatgpt.com`, `auth.openai.com` and `api.openai.com` are opened too. Everything else outbound is rejected.
 
 ### Allowing more sites
 
@@ -409,6 +431,7 @@ All customization is via environment variables, no editing required:
 |----------|---------|---------|
 | `CREEL_BASE_IMAGE` | `node:22-bookworm-slim` | Base image (Node is required for the CLI) |
 | `CREEL_AUTH_VOLUME` | `creel-auth` | Named volume holding your Claude login |
+| `CREEL_CODEX_VOLUME` | `creel-auth-codex` | Named volume holding your Codex login and history |
 | `CREEL_DATA_VOLUME` | `creel-data` | Named volume for session/history data |
 | `CREEL_RUN_EXTRA` | (empty) | Extra `docker run` flags, split with shell quoting rules |
 | `CREEL_GPUS` | `all` | Value for `--gpus` when a GPU toolchain is selected; empty omits it |
@@ -418,6 +441,7 @@ All customization is via environment variables, no editing required:
 | `CREEL_DRY_RUN` | (unset) | If set, print the `docker build`/`docker run` commands and exit |
 | `ANTHROPIC_API_KEY` | (unset) | Forwarded into the container if present |
 | `CLAUDE_CODE_OAUTH_TOKEN` | (unset) | Forwarded into the container if present |
+| `CODEX_ACCESS_TOKEN`, `CODEX_API_KEY` | (unset) | Forwarded to Codex if present (`CODEX_API_KEY` covers only non-interactive runs such as `codex exec`) |
 
 Example: share a cargo registry cache across projects to avoid recompiling crates:
 
